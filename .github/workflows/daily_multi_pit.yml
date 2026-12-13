@@ -1,0 +1,75 @@
+name: Daily Multi-Asset Macro PIT Update
+
+on:
+  schedule:
+    - cron: '25 23 * * 1-5'
+    - cron: '50 23 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: 'Optional override YYYY-MM-DD (UTC)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: multi-pit-cloud-update
+  cancel-in-progress: false
+
+jobs:
+  update-multi-pit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Cloud PIT Updater & 5-Gate Audit
+        run: |
+          if [ -n "${{ github.event.inputs.target_date }}" ]; then
+            python update_multi_pit_cloud.py --target-date "${{ github.event.inputs.target_date }}"
+          else
+            python update_multi_pit_cloud.py
+          fi
+
+      - name: Verify Binary Constraints (< 300 KB)
+        run: |
+          python -c "
+          import os, struct, zlib
+          p = 'multi_pit_live.bin'
+          sz = os.path.getsize(p)
+          assert sz <= 300 * 1024, f'Binary too large: {sz}'
+          with open(p, 'rb') as f:
+              hdr = f.read(32)
+              magic, ver, nd, nc, crc, chk = struct.unpack('<qiiiIq', hdr)
+              assert magic == 113202601 and ver == 11301 and nc == 121
+              body = f.read()
+          assert len(body) == nd * (8 + nc * 4)
+          assert (zlib.crc32(body) & 0xFFFFFFFF) == crc
+          print(f'Verified {p}: {sz} bytes, nd={nd}, nc={nc}, crc32={crc:#010x}, chk64={chk}')
+          "
+
+      - name: Commit and Push Updated Vault
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add multi_pit_vault.parquet multi_pit_live.bin last_cloud_update.txt
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update daily multi PIT vault [$(date -u +%Y-%m-%d)]"
+          git push
