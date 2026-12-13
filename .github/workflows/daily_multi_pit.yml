@@ -38,6 +38,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run Cloud PIT Updater & 5-Gate Audit
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ -n "${{ github.event.inputs.target_date }}" ]; then
             python update_multi_pit_cloud.py --target-date "${{ github.event.inputs.target_date }}"
