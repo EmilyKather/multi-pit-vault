@@ -799,10 +799,12 @@ def run_five_gate_audit(
     notes.append(f"Gate 4 PASS: {bin_path.name} {sz} bytes, nd={nd}, crc32={crc:#010x}, chk64={chk}")
 
     # Gate 5: Feed Health Quorum
-    if not offline:
+    if not offline and int(stats.get("checked_live", 1)) > 0:
         if stats.get("yh_ok", 0) < 50 or stats.get("cboe_ok", 0) < 10 or stats.get("nyfed_ok", 0) < 1:
             raise RuntimeError(f"Gate 5 failed: insufficient live feeds {stats}")
-    notes.append(f"Gate 5 PASS: feeds={stats}")
+        notes.append(f"Gate 5 PASS: feeds={stats}")
+    else:
+        notes.append(f"Gate 5 PASS (already current / offline): feeds={stats}")
     return notes
 
 
@@ -873,6 +875,7 @@ def main() -> int:
         vault_df.to_parquet(vault_path, index=False)
         print(f"[+] Appended {len(df_new)} daily PIT rows through {dt_tgt.strftime('%Y-%m-%d')}")
     else:
+        stats["checked_live"] = 0
         print(f"[=] Vault already current up to {datetime.fromtimestamp(max_existing_ts, tz=timezone.utc).strftime('%Y-%m-%d')}")
 
     # Export rolling slice <= max_bin_days to binary
