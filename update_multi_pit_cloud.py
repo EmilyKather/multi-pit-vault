@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import time
 import zlib
 
 import numpy as np
@@ -808,6 +809,108 @@ def run_five_gate_audit(
     return notes
 
 
+def _send_telegram_macro_status(
+    all_pass: bool,
+    last_d: str,
+    bin_rows: int,
+    bin_bytes: int,
+    crc: int,
+    stats: dict[str, int],
+    action_mode: str,
+    elapsed: float,
+    err_msg: str = "",
+) -> None:
+    """Push daily Multi-Asset Macro PIT status to Telegram when Secrets are configured."""
+    tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    cid = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not cid:
+        print("  [INFO] Telegram secrets not configured in env -> skip Telegram push.", flush=True)
+        return
+
+    gh_event = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    if all_pass and action_mode == "already_current" and gh_event == "schedule":
+        print("  [INFO] Already current on backup schedule -> skip duplicate Telegram push.", flush=True)
+        return
+
+    yh_ok = int(stats.get("yh_ok", 0))
+    cb_ok = int(stats.get("cboe_ok", 0))
+    ofr_ok = int(stats.get("ofr_ok", 0))
+    nyf_ok = int(stats.get("nyfed_ok", 0))
+    ust_ok = int(stats.get("ust_ok", 0))
+    dts_ok = int(stats.get("dts_ok", 0))
+    yh_tot = len(YH_TICKERS)
+    cb_tot = len(CBOE_INDICES)
+    live_checked = (
+        action_mode not in ("already_current", "offline")
+        and int(stats.get("checked_live", 1)) > 0
+        and action_mode.startswith("append")
+    )
+
+    if not all_pass:
+        pct = 0
+    elif not live_checked:
+        pct = 100
+    elif yh_ok >= 80 and cb_ok >= 12 and ofr_ok >= 3 and nyf_ok >= 2 and ust_ok >= 1 and dts_ok >= 1:
+        pct = 100
+    else:
+        total_feeds = yh_tot + cb_tot + 4 + 2 + 2 + 2
+        got_feeds = yh_ok + cb_ok + ofr_ok + nyf_ok + ust_ok + dts_ok
+        pct = max(1, min(99, int(round(100.0 * float(got_feeds) / float(max(1, total_feeds))))))
+
+    icon = "OK" if (all_pass and pct == 100) else "ALERT"
+    hdr = f"MULTI Macro {pct}%" if (all_pass and pct == 100) else f"CANH BAO - MULTI Macro {pct}%"
+    msg_lines = [
+        f"[{icon}] {hdr}",
+        f"Ngay PIT: {last_d} UTC | {bin_rows} ngay x {NC_COLS} kenh | 5/5 Gates: {'PASS' if all_pass else 'FAIL'}",
+    ]
+    if live_checked:
+        msg_lines.append(
+            f"Yahoo {yh_ok}/{yh_tot} | CBOE {cb_ok}/{cb_tot} | OFR {ofr_ok}/4 | NYFed {nyf_ok}/2 | UST {ust_ok}/2 | DTS {dts_ok}/2"
+        )
+    elif all_pass and action_mode == "already_current":
+        msg_lines.append("Trang thai: Da cap nhat san (already_current)")
+    elif all_pass and action_mode == "offline":
+        msg_lines.append("Trang thai: Kiem tra offline thanh cong (offline)")
+
+    if not all_pass:
+        msg_lines.append(f"Loi: {(err_msg or 'Unknown error')[:220]}")
+
+    if bin_bytes > 0:
+        msg_lines.append(
+            f"File .bin: {bin_bytes / 1024.0:.1f} KB | CRC32: {crc:#010x} | {action_mode} ({elapsed:.0f}s)"
+        )
+
+    issues = []
+    if not all_pass:
+        issues.append("AUDIT_GATES_FAIL")
+    if live_checked:
+        if yh_ok < 80:
+            issues.append(f"Yahoo {yh_ok}/{yh_tot}")
+        if cb_ok < 12:
+            issues.append(f"CBOE {cb_ok}/{cb_tot}")
+        if ofr_ok < 3:
+            issues.append(f"OFR {ofr_ok}/4")
+        if nyf_ok < 2:
+            issues.append(f"NYFed {nyf_ok}/2")
+        if ust_ok < 1:
+            issues.append(f"UST {ust_ok}/2")
+        if dts_ok < 1:
+            issues.append(f"DTS {dts_ok}/2")
+    if issues:
+        msg_lines.append("Kiem tra ngay: " + ", ".join(issues))
+
+    try:
+        import urllib.parse as _up
+        import urllib.request as _ur
+
+        body = _up.urlencode({"chat_id": cid, "text": "\n".join(msg_lines)}).encode("utf-8")
+        req = _ur.Request(f"https://api.telegram.org/bot{tok}/sendMessage", data=body, method="POST")
+        with _ur.urlopen(req, timeout=15) as r:
+            print(f"  [+] Telegram push sent: MULTI Macro {pct}% (HTTP {r.status})", flush=True)
+    except Exception as _et:
+        print(f"  [WARN] Telegram push failed: {_et}", flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Update Daily Multi-Asset PIT Macro Cloud Table")
     ap.add_argument("--target-date", type=str, default="", help="Target UTC date YYYY-MM-DD")
@@ -816,6 +919,7 @@ def main() -> int:
     ap.add_argument("--check-only", action="store_true", help="Validate vault, lock, and binary without modifying")
     args = ap.parse_args()
 
+    t0 = time.time()
     repo_dir = Path(__file__).resolve().parent
     vault_path = repo_dir / "multi_pit_vault.parquet"
     lock_path = repo_dir / "multi_pit_history_lock.json"
@@ -823,82 +927,100 @@ def main() -> int:
     bin_path = repo_dir / "multi_pit_live.bin"
     log_path = repo_dir / "last_cloud_update.txt"
 
-    for req_p in (vault_path, lock_path, map_path):
-        if not req_p.exists():
-            raise FileNotFoundError(f"Missing required vault artifact: {req_p}")
-
-    lock_info = json.loads(lock_path.read_text(encoding="utf-8"))
-    factor_map = json.loads(map_path.read_text(encoding="utf-8"))
-    vault_df = pd.read_parquet(vault_path).sort_values("ts_utc").drop_duplicates("ts_utc", keep="last").reset_index(drop=True)
-
-    c_names = [f"c{i:03d}" for i in range(NC_COLS)]
-    n_lock = int(lock_info["row_count"])
-    init_sha = rows_canonical_sha256(
-        vault_df["ts_utc"].to_numpy(dtype=np.int64)[:n_lock],
-        vault_df[c_names].to_numpy(dtype=np.float64)[:n_lock],
-    )
-    if init_sha != lock_info["rows_sha256"]:
-        raise RuntimeError("Pre-check aborted: historical prefix does not match multi_pit_history_lock.json")
-
-    if args.target_date.strip():
-        dt_tgt = datetime.strptime(args.target_date.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    else:
-        now_u = datetime.now(timezone.utc)
-        # After 22:00 UTC Mon-Fri US close, publish next UTC day (00:00Z) so Asia open hot-reloads immediately
-        if now_u.hour >= 22:
-            now_u = now_u + timedelta(hours=3)
-        dt_tgt = now_u.replace(hour=0, minute=0, second=0, microsecond=0)
-    target_ts = int(dt_tgt.timestamp())
-
-    if args.check_only:
-        notes = run_five_gate_audit(vault_df, bin_path, lock_info, {}, int(vault_df["ts_utc"].iloc[-1]), offline=True)
-        print("\n".join(notes))
-        return 0
-
-    max_existing_ts = int(vault_df["ts_utc"].iloc[-1])
     stats: dict[str, int] = {"cboe_ok": 0, "yh_ok": 0, "ofr_ok": 0, "nyfed_ok": 0, "ust_ok": 0, "dts_ok": 0}
+    action_mode = "offline" if args.offline else "init"
+    last_d_str = "N/A"
+    n_keep = 0
+    sz = 0
+    crc = 0
 
-    if max_existing_ts < target_ts:
-        if args.offline:
-            raise RuntimeError(f"Offline mode cannot append missing dates {max_existing_ts} -> {target_ts}")
-        vault_ts0 = int(vault_df["ts_utc"].iloc[0])
-        full_target_grid = np.arange(vault_ts0, target_ts + 1, 86400, dtype=np.int64)
-        feat_df, stats = build_anonymous_feature_matrix(full_target_grid, offline=False)
-        proj_all = project_columns(feat_df, factor_map)
+    try:
+        for req_p in (vault_path, lock_path, map_path):
+            if not req_p.exists():
+                raise FileNotFoundError(f"Missing required vault artifact: {req_p}")
 
-        new_mask = full_target_grid > max_existing_ts
-        new_rows = {"ts_utc": full_target_grid[new_mask]}
-        for j, cname in enumerate(c_names):
-            new_rows[cname] = proj_all[new_mask, j].astype(np.float32).astype(np.float64)
-        df_new = pd.DataFrame(new_rows)
-        vault_df = pd.concat([vault_df, df_new], ignore_index=True).sort_values("ts_utc").reset_index(drop=True)
-        vault_df.to_parquet(vault_path, index=False)
-        print(f"[+] Appended {len(df_new)} daily PIT rows through {dt_tgt.strftime('%Y-%m-%d')}")
-    else:
-        stats["checked_live"] = 0
-        print(f"[=] Vault already current up to {datetime.fromtimestamp(max_existing_ts, tz=timezone.utc).strftime('%Y-%m-%d')}")
+        lock_info = json.loads(lock_path.read_text(encoding="utf-8"))
+        factor_map = json.loads(map_path.read_text(encoding="utf-8"))
+        vault_df = pd.read_parquet(vault_path).sort_values("ts_utc").drop_duplicates("ts_utc", keep="last").reset_index(drop=True)
 
-    # Export rolling slice <= max_bin_days to binary
-    n_keep = max(1, min(int(args.max_bin_days), len(vault_df)))
-    df_bin = vault_df.iloc[-n_keep:].reset_index(drop=True)
-    ts_bin = df_bin["ts_utc"].to_numpy(dtype=np.int64)
-    vals_bin = df_bin[c_names].to_numpy(dtype=np.float32)
-    sz, crc, chk = write_binary_pit(bin_path, ts_bin, vals_bin)
+        c_names = [f"c{i:03d}" for i in range(NC_COLS)]
+        n_lock = int(lock_info["row_count"])
+        init_sha = rows_canonical_sha256(
+            vault_df["ts_utc"].to_numpy(dtype=np.int64)[:n_lock],
+            vault_df[c_names].to_numpy(dtype=np.float64)[:n_lock],
+        )
+        if init_sha != lock_info["rows_sha256"]:
+            raise RuntimeError("Pre-check aborted: historical prefix does not match multi_pit_history_lock.json")
 
-    notes = run_five_gate_audit(vault_df, bin_path, lock_info, stats, min(target_ts, int(vault_df["ts_utc"].iloc[-1])), args.offline)
-    summary_lines = [
-        f"updated_utc: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
-        f"vault_rows: {len(vault_df)}",
-        f"vault_range: {datetime.fromtimestamp(int(vault_df['ts_utc'].iloc[0]), tz=timezone.utc).strftime('%Y-%m-%d')} .. {datetime.fromtimestamp(int(vault_df['ts_utc'].iloc[-1]), tz=timezone.utc).strftime('%Y-%m-%d')}",
-        f"bin_rows: {n_keep}",
-        f"bin_range: {datetime.fromtimestamp(int(ts_bin[0]), tz=timezone.utc).strftime('%Y-%m-%d')} .. {datetime.fromtimestamp(int(ts_bin[-1]), tz=timezone.utc).strftime('%Y-%m-%d')}",
-        f"bin_bytes: {sz}",
-        f"crc32: {crc:#010x}",
-        f"chk64: {chk}",
-    ] + notes
-    log_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
-    print("\n".join(summary_lines))
-    return 0
+        last_d_str = datetime.fromtimestamp(int(vault_df["ts_utc"].iloc[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
+
+        if args.target_date.strip():
+            dt_tgt = datetime.strptime(args.target_date.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        else:
+            now_u = datetime.now(timezone.utc)
+            # After 22:00 UTC Mon-Fri US close, publish next UTC day (00:00Z) so Asia open hot-reloads immediately
+            if now_u.hour >= 22:
+                now_u = now_u + timedelta(hours=3)
+            dt_tgt = now_u.replace(hour=0, minute=0, second=0, microsecond=0)
+        target_ts = int(dt_tgt.timestamp())
+
+        if args.check_only:
+            notes = run_five_gate_audit(vault_df, bin_path, lock_info, {}, int(vault_df["ts_utc"].iloc[-1]), offline=True)
+            print("\n".join(notes))
+            return 0
+
+        max_existing_ts = int(vault_df["ts_utc"].iloc[-1])
+
+        if max_existing_ts < target_ts:
+            if args.offline:
+                raise RuntimeError(f"Offline mode cannot append missing dates {max_existing_ts} -> {target_ts}")
+            vault_ts0 = int(vault_df["ts_utc"].iloc[0])
+            full_target_grid = np.arange(vault_ts0, target_ts + 1, 86400, dtype=np.int64)
+            feat_df, stats = build_anonymous_feature_matrix(full_target_grid, offline=False)
+            proj_all = project_columns(feat_df, factor_map)
+
+            new_mask = full_target_grid > max_existing_ts
+            new_rows = {"ts_utc": full_target_grid[new_mask]}
+            for j, cname in enumerate(c_names):
+                new_rows[cname] = proj_all[new_mask, j].astype(np.float32).astype(np.float64)
+            df_new = pd.DataFrame(new_rows)
+            vault_df = pd.concat([vault_df, df_new], ignore_index=True).sort_values("ts_utc").reset_index(drop=True)
+            vault_df.to_parquet(vault_path, index=False)
+            action_mode = f"append(+{len(df_new)}d)"
+            last_d_str = dt_tgt.strftime("%Y-%m-%d")
+            print(f"[+] Appended {len(df_new)} daily PIT rows through {last_d_str}")
+        else:
+            stats["checked_live"] = 0
+            action_mode = "offline" if args.offline else "already_current"
+            print(f"[=] Vault already current up to {last_d_str}")
+
+        # Export rolling slice <= max_bin_days to binary
+        n_keep = max(1, min(int(args.max_bin_days), len(vault_df)))
+        df_bin = vault_df.iloc[-n_keep:].reset_index(drop=True)
+        ts_bin = df_bin["ts_utc"].to_numpy(dtype=np.int64)
+        vals_bin = df_bin[c_names].to_numpy(dtype=np.float32)
+        sz, crc, chk = write_binary_pit(bin_path, ts_bin, vals_bin)
+        last_d_str = datetime.fromtimestamp(int(ts_bin[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
+
+        notes = run_five_gate_audit(vault_df, bin_path, lock_info, stats, min(target_ts, int(vault_df["ts_utc"].iloc[-1])), args.offline)
+        summary_lines = [
+            f"updated_utc: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            f"vault_rows: {len(vault_df)}",
+            f"vault_range: {datetime.fromtimestamp(int(vault_df['ts_utc'].iloc[0]), tz=timezone.utc).strftime('%Y-%m-%d')} .. {datetime.fromtimestamp(int(vault_df['ts_utc'].iloc[-1]), tz=timezone.utc).strftime('%Y-%m-%d')}",
+            f"bin_rows: {n_keep}",
+            f"bin_range: {datetime.fromtimestamp(int(ts_bin[0]), tz=timezone.utc).strftime('%Y-%m-%d')} .. {last_d_str}",
+            f"bin_bytes: {sz}",
+            f"crc32: {crc:#010x}",
+            f"chk64: {chk}",
+        ] + notes
+        log_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
+        print("\n".join(summary_lines))
+        _send_telegram_macro_status(True, last_d_str, n_keep, sz, crc, stats, action_mode, time.time() - t0)
+        return 0
+    except Exception as exc:
+        if not args.check_only:
+            _send_telegram_macro_status(False, last_d_str, n_keep, sz, crc, stats, action_mode, time.time() - t0, err_msg=str(exc))
+        raise
 
 
 if __name__ == "__main__":
