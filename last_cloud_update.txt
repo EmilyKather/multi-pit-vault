@@ -1,4 +1,4 @@
-updated_utc: 2026-12-15T06:21:47Z
+updated_utc: 2026-12-15T16:52:42Z
 vault_rows: 417
 vault_range: 2025-10-25 .. 2026-12-15
 bin_rows: 417
