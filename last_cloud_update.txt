@@ -1,13 +1,13 @@
-updated_utc: 2026-12-18T02:47:56Z
-vault_rows: 420
-vault_range: 2025-10-25 .. 2026-12-18
-bin_rows: 420
-bin_range: 2025-10-25 .. 2026-12-18
-bin_bytes: 206672
-crc32: 0x63a9427d
-chk64: -3537323244932494997
-Gate 1 PASS: shape=(420, 121), finite, max|v|=13.758
-Gate 2 PASS: monotonic 86400s grid -> 2026-12-18
+updated_utc: 2026-12-18T23:26:12Z
+vault_rows: 421
+vault_range: 2025-10-25 .. 2026-12-19
+bin_rows: 421
+bin_range: 2025-10-25 .. 2026-12-19
+bin_bytes: 207164
+crc32: 0xe72ad005
+chk64: 4126190000174795222
+Gate 1 PASS: shape=(421, 121), finite, max|v|=13.758
+Gate 2 PASS: monotonic 86400s grid -> 2026-12-19
 Gate 3 PASS: locked prefix (392 rows) SHA256=e091a8446846 immutable
-Gate 4 PASS: multi_pit_live.bin 206672 bytes, nd=420, crc32=0x63a9427d, chk64=-3537323244932494997
-Gate 5 PASS (already current / offline): feeds={'cboe_ok': 0, 'yh_ok': 0, 'ofr_ok': 0, 'nyfed_ok': 0, 'ust_ok': 0, 'dts_ok': 0, 'checked_live': 0}
+Gate 4 PASS: multi_pit_live.bin 207164 bytes, nd=421, crc32=0xe72ad005, chk64=4126190000174795222
+Gate 5 PASS: feeds={'cboe_ok': 13, 'yh_ok': 84, 'ofr_ok': 4, 'nyfed_ok': 2, 'ust_ok': 2, 'dts_ok': 2}
