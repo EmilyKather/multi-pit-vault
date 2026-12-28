@@ -68,6 +68,11 @@ jobs:
           print(f'Verified {p}: {sz} bytes, nd={nd}, nc={nc}, crc32={crc:#010x}, chk64={chk}')
           "
 
+      - name: Refresh CFTC Institutional Duo (Fail-Isolated)
+        run: |
+          python update_cftc_duo_cloud.py --out cftc_duo_live.bin --meta-out cftc_duo_last_update.txt --anti-downgrade --soft-fail-if-fresh 14 --self-test
+          python update_cftc_duo_cloud.py --verify-only cftc_duo_live.bin
+
       - name: Commit and Push Updated Vault
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -76,7 +81,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add multi_pit_vault.parquet multi_pit_live.bin last_cloud_update.txt
+          git add multi_pit_vault.parquet multi_pit_live.bin last_cloud_update.txt cftc_duo_live.bin cftc_duo_last_update.txt
           if git diff --cached --quiet; then
             echo "No changes to commit."
             exit 0
@@ -109,7 +114,9 @@ jobs:
           assert (zlib.crc32(body) & 0xFFFFFFFF) == crc
           print(f'Verified {p}: {sz} bytes, nd={nd}, nc={nc}, crc32={crc:#010x}, chk64={chk}')
           "
-            git add multi_pit_vault.parquet multi_pit_live.bin last_cloud_update.txt
+            python update_cftc_duo_cloud.py --out cftc_duo_live.bin --meta-out cftc_duo_last_update.txt --anti-downgrade --soft-fail-if-fresh 14 --self-test
+            python update_cftc_duo_cloud.py --verify-only cftc_duo_live.bin
+            git add multi_pit_vault.parquet multi_pit_live.bin last_cloud_update.txt cftc_duo_live.bin cftc_duo_last_update.txt
             if git diff --cached --quiet; then
               echo "No changes to commit after resync."
               exit 0
