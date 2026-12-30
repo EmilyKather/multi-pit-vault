@@ -1,4 +1,4 @@
-updated_utc: 2026-12-29T23:25:53Z
+updated_utc: 2026-12-30T03:34:28Z
 vault_rows: 432
 vault_range: 2025-10-25 .. 2026-12-30
 bin_rows: 432
@@ -10,4 +10,4 @@ Gate 1 PASS: shape=(432, 121), finite, max|v|=13.758
 Gate 2 PASS: monotonic 86400s grid -> 2026-12-30
 Gate 3 PASS: locked prefix (392 rows) SHA256=e091a8446846 immutable
 Gate 4 PASS: multi_pit_live.bin 212576 bytes, nd=432, crc32=0x72a21b61, chk64=3196875509121536391
-Gate 5 PASS: feeds={'cboe_ok': 13, 'yh_ok': 84, 'ofr_ok': 4, 'nyfed_ok': 2, 'ust_ok': 2, 'dts_ok': 2}
+Gate 5 PASS (already current / offline): feeds={'cboe_ok': 0, 'yh_ok': 0, 'ofr_ok': 0, 'nyfed_ok': 0, 'ust_ok': 0, 'dts_ok': 0, 'checked_live': 0}
